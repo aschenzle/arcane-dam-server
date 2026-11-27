@@ -1,49 +1,66 @@
 package com.arcane.dam.repository;
 
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBMapper;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBSaveExpression;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBScanExpression;
-import com.amazonaws.services.dynamodbv2.model.AttributeValue;
-import com.amazonaws.services.dynamodbv2.model.ExpectedAttributeValue;
 import com.arcane.dam.entity.Team;
-import com.arcane.dam.entity.Users;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
+import software.amazon.awssdk.enhanced.dynamodb.Key;
+import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Repository
 @RequiredArgsConstructor
 public class TeamRepository {
+    private static final TableSchema<Team> TABLE_SCHEMA = TableSchema.fromBean(Team.class);
 
-    private final DynamoDBMapper dynamoDBMapper;
+    private final DynamoDbEnhancedClient dynamoDbEnhancedClient;
+
+    private DynamoDbTable<Team> teamTable() {
+        return dynamoDbEnhancedClient.table("team", TABLE_SCHEMA);
+    }
 
     public Team save(Team team) {
-        dynamoDBMapper.save(team);
+        if (team.getId() == null || team.getId().isBlank()) {
+            team.setId(UUID.randomUUID().toString());
+        }
+        teamTable().putItem(team);
         return team;
     }
 
     public List<Team> findAll() {
-        return dynamoDBMapper.scan(Team.class, new DynamoDBScanExpression());
+        return teamTable().scan().items().stream().collect(Collectors.toList());
     }
 
     public boolean delete(String id) {
-        Team team = dynamoDBMapper.load(Team.class, id);
-        if (team != null) {
-            dynamoDBMapper.delete(team);
-            return true;
+        if (id == null || id.isBlank()) {
+            return false;
         }
-        return false;
+        Team deleted = teamTable().deleteItem(Key.builder().partitionValue(id).build());
+        return deleted != null;
     }
 
     public boolean update(Team team) {
-        dynamoDBMapper.save(team,
-                new DynamoDBSaveExpression()
-                        .withExpectedEntry("id",
-                                new ExpectedAttributeValue(
-                                        new AttributeValue().withS(team.getId())
-                                )));
-
-        return true;
+        if (team == null || team.getId() == null || team.getId().isBlank()) {
+            return false;
+        }
+        Expression condition = Expression.builder()
+                .expression("attribute_exists(id)")
+                .build();
+        try {
+            teamTable().putItem(PutItemEnhancedRequest.builder(Team.class)
+                    .item(team)
+                    .conditionExpression(condition)
+                    .build());
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
     }
 }

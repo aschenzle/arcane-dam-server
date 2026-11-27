@@ -2,7 +2,6 @@ package com.arcane.dam.service.impl;
 
 import com.arcane.dam.dto.AssetResponseDTO;
 import com.arcane.dam.entity.AssetMetaData;
-import com.arcane.dam.entity.Space;
 import com.arcane.dam.entity.Users;
 import com.arcane.dam.exception.CustomException;
 import com.arcane.dam.repository.AssetRepository;
@@ -19,11 +18,13 @@ import org.springframework.web.multipart.MultipartFile;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseBytes;
-import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.model.*;
 
 import java.io.IOException;
+import java.net.URI;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -47,6 +48,12 @@ public class AssetServiceImpl implements AssetService {
     @Value("${aws.secret_key}")
     private String secretKey;
 
+    @Value("${aws.endpoint:}")
+    private String endpoint;
+
+    @Value("${aws.region:us-east-1}")
+    private String region;
+
     private S3Client s3Client;
     private final AssetRepository assetRepository;
     private final ModelMapper mapper;
@@ -54,10 +61,13 @@ public class AssetServiceImpl implements AssetService {
     @PostConstruct
     private void initialize() {
         AwsBasicCredentials awsCredentials = AwsBasicCredentials.create(accessKey, secretKey);
-        s3Client = S3Client.builder()
+        S3ClientBuilder builder = S3Client.builder()
                 .credentialsProvider(StaticCredentialsProvider.create(awsCredentials))
-                .region(software.amazon.awssdk.regions.Region.US_EAST_1)
-                .build();
+                .region(software.amazon.awssdk.regions.Region.of(region));
+        if (endpoint != null && !endpoint.isBlank()) {
+            builder.endpointOverride(URI.create(endpoint)).forcePathStyle(true);
+        }
+        s3Client = builder.build();
     }
 
     @Override

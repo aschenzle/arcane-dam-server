@@ -1,90 +1,130 @@
 package com.arcane.dam.repository;
 
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBMapper;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBSaveExpression;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBScanExpression;
-import com.amazonaws.services.dynamodbv2.model.AttributeValue;
-import com.amazonaws.services.dynamodbv2.model.ExpectedAttributeValue;
 import com.arcane.dam.entity.Space;
 import com.arcane.dam.entity.Users;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Repository;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
+import software.amazon.awssdk.enhanced.dynamodb.Key;
+import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
+import software.amazon.awssdk.enhanced.dynamodb.model.ScanEnhancedRequest;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Repository
 @RequiredArgsConstructor
 public class UserRepository {
+    private static final TableSchema<Users> TABLE_SCHEMA = TableSchema.fromBean(Users.class);
 
-    private final DynamoDBMapper dynamoDBMapper;
+    private final DynamoDbEnhancedClient dynamoDbEnhancedClient;
+
+    private DynamoDbTable<Users> usersTable() {
+        return dynamoDbEnhancedClient.table("users", TABLE_SCHEMA);
+    }
 
     public Users save(Users user) {
-        dynamoDBMapper.save(user);
+        if (user.getId() == null || user.getId().isBlank()) {
+            user.setId(UUID.randomUUID().toString());
+        }
+        usersTable().putItem(user);
         return user;
     }
 
     public List<Users> getAllUsers() {
-        DynamoDBScanExpression scanExpression = new DynamoDBScanExpression();
-        return dynamoDBMapper.scan(Users.class, scanExpression);
+        return usersTable().scan().items().stream().collect(Collectors.toList());
     }
 
     public Users getUsersById(String id) {
-        return dynamoDBMapper.load(Users.class, id);
+        if (id == null || id.isBlank()) {
+            return null;
+        }
+        return usersTable().getItem(Key.builder().partitionValue(id).build());
     }
 
     public boolean delete(String id) {
-        Users emp = dynamoDBMapper.load(Users.class, id);
-        dynamoDBMapper.delete(emp);
-        return true;
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        Users deleted = usersTable().deleteItem(Key.builder().partitionValue(id).build());
+        return deleted != null;
     }
 
     public boolean update(String id, Users user) {
-        dynamoDBMapper.save(user,
-                new DynamoDBSaveExpression()
-                        .withExpectedEntry("id",
-                                new ExpectedAttributeValue(
-                                        new AttributeValue().withS(id)
-                                )));
-
-        return true;
+        if (id == null || id.isBlank() || user == null) {
+            return false;
+        }
+        user.setId(id);
+        Expression condition = Expression.builder()
+                .expression("attribute_exists(id)")
+                .build();
+        try {
+            usersTable().putItem(PutItemEnhancedRequest.builder(Users.class)
+                    .item(user)
+                    .conditionExpression(condition)
+                    .build());
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
     }
 
     public Users findUserByEmail(String email) {
-        DynamoDBScanExpression scanExpression = new DynamoDBScanExpression()
-                .withFilterExpression("email = :email")
-                .withExpressionAttributeValues(Map.of(":email", new AttributeValue(email)));
+        if (email == null) {
+            return null;
+        }
+        Expression filter = Expression.builder()
+                .expression("email = :email")
+                .expressionValues(Map.of(":email", AttributeValue.fromS(email)))
+                .build();
 
-        List<Users> result = dynamoDBMapper.scan(Users.class, scanExpression);
-
-        return result.isEmpty() ? null : result.get(0);
+        return usersTable().scan(ScanEnhancedRequest.builder().filterExpression(filter).build())
+                .items()
+                .stream()
+                .findFirst()
+                .orElse(null);
     }
 
     public Users getUserByUserName(String userName) {
-        DynamoDBScanExpression scanExpression = new DynamoDBScanExpression()
-                .withFilterExpression("userName = :userName")
-                .withExpressionAttributeValues(Map.of(":userName", new AttributeValue(userName)));
+        if (userName == null) {
+            return null;
+        }
+        Expression filter = Expression.builder()
+                .expression("username = :userName")
+                .expressionValues(Map.of(":userName", AttributeValue.fromS(userName)))
+                .build();
 
-        List<Users> result = dynamoDBMapper.scan(Users.class, scanExpression);
-
-        return result.isEmpty() ? null : result.get(0);
+        return usersTable().scan(ScanEnhancedRequest.builder().filterExpression(filter).build())
+                .items()
+                .stream()
+                .findFirst()
+                .orElse(null);
     }
 
     public Users updateSpace(String userId, Space updatedSpace) {
-        Users user = dynamoDBMapper.load(Users.class, userId);
+        Users user = getUsersById(userId);
 
         if (user != null) {
             Optional<Space> existingSpace = Optional.empty();
             try {
-                Space finalUpdatedSpace = updatedSpace;
-                existingSpace = user.getSpaces().stream()
-                        .filter(space -> space.getId().equals(finalUpdatedSpace.getId()))
-                        .findFirst();
-
+                if (user.getSpaces() != null && updatedSpace.getId() != null) {
+                    Space finalUpdatedSpace = updatedSpace;
+                    existingSpace = user.getSpaces().stream()
+                            .filter(space -> finalUpdatedSpace.getId().equals(space.getId()))
+                            .findFirst();
+                }
             } catch (RuntimeException e) {
                 log.atError().log(e.getMessage());
             }
@@ -95,20 +135,17 @@ public class UserRepository {
                 space.setDescription(updatedSpace.getDescription());
                 space.setTags(updatedSpace.getTags());
             } else {
+                updatedSpace = new Space(updatedSpace.getId(), updatedSpace.getName(), updatedSpace.getDescription(), updatedSpace.getTags());
                 if (user.getSpaces() == null) {
-                    updatedSpace = new Space(updatedSpace.getId(), updatedSpace.getName(), updatedSpace.getDescription(), updatedSpace.getTags());
-                    user.setSpaces(Collections.singletonList(updatedSpace));
+                    user.setSpaces(new ArrayList<>(Collections.singletonList(updatedSpace)));
                 } else {
                     user.getSpaces().add(updatedSpace);
                 }
             }
-            dynamoDBMapper.save(user);
+            usersTable().putItem(user);
             return user;
-
-
         } else {
             throw new RuntimeException("User with ID " + userId + " not found.");
         }
     }
-
 }

@@ -1,59 +1,93 @@
 package com.arcane.dam.repository;
 
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBMapper;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBSaveExpression;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBScanExpression;
-import com.amazonaws.services.dynamodbv2.model.AttributeValue;
-import com.amazonaws.services.dynamodbv2.model.ExpectedAttributeValue;
 import com.arcane.dam.entity.AssetMetaData;
-import com.arcane.dam.entity.Users;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
+import software.amazon.awssdk.enhanced.dynamodb.Key;
+import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
+import software.amazon.awssdk.enhanced.dynamodb.model.ScanEnhancedRequest;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Repository
 @RequiredArgsConstructor
 public class AssetRepository {
-    private final DynamoDBMapper dynamoDBMapper;
+    private static final TableSchema<AssetMetaData> TABLE_SCHEMA = TableSchema.fromBean(AssetMetaData.class);
+
+    private final DynamoDbEnhancedClient dynamoDbEnhancedClient;
+
+    private DynamoDbTable<AssetMetaData> assetTable() {
+        return dynamoDbEnhancedClient.table("asset", TABLE_SCHEMA);
+    }
 
     public void save(AssetMetaData metaData) {
-            dynamoDBMapper.save(metaData);
+        if (metaData.getId() == null || metaData.getId().isBlank()) {
+            metaData.setId(UUID.randomUUID().toString());
+        }
+        assetTable().putItem(metaData);
     }
 
     public Optional<AssetMetaData> findById(String fileId) {
-        AssetMetaData assetMetaData = dynamoDBMapper.load(AssetMetaData.class, fileId);
+        if (fileId == null || fileId.isBlank()) {
+            return Optional.empty();
+        }
+        AssetMetaData assetMetaData = assetTable().getItem(Key.builder().partitionValue(fileId).build());
         return Optional.ofNullable(assetMetaData);
     }
 
     public boolean update(String id, AssetMetaData metaData) {
-        dynamoDBMapper.save(metaData,
-                new DynamoDBSaveExpression()
-                        .withExpectedEntry("asset_id",
-                                new ExpectedAttributeValue(
-                                        new AttributeValue().withS(id)
-                                )));
-
-        return true;
+        if (id == null || id.isBlank() || metaData == null) {
+            return false;
+        }
+        metaData.setId(id);
+        Expression condition = Expression.builder()
+                .expression("attribute_exists(asset_id)")
+                .build();
+        try {
+            assetTable().putItem(PutItemEnhancedRequest.builder(AssetMetaData.class)
+                    .item(metaData)
+                    .conditionExpression(condition)
+                    .build());
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
     }
 
     public boolean delete(AssetMetaData assetMetaData) {
-        dynamoDBMapper.delete(assetMetaData);
-        return true;
+        if (assetMetaData == null || assetMetaData.getId() == null || assetMetaData.getId().isBlank()) {
+            return false;
+        }
+        AssetMetaData deleted = assetTable().deleteItem(Key.builder().partitionValue(assetMetaData.getId()).build());
+        return deleted != null;
     }
+
     public boolean delete(String id) {
-        AssetMetaData metaData = dynamoDBMapper.load(AssetMetaData.class, id);
-        dynamoDBMapper.delete(metaData);
-        return true;
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        AssetMetaData deleted = assetTable().deleteItem(Key.builder().partitionValue(id).build());
+        return deleted != null;
     }
 
     public List<AssetMetaData> findBySpaceId(String spaceId) {
-        DynamoDBScanExpression scanExpression = new DynamoDBScanExpression()
-                .withFilterExpression("space_id = :spaceId")
-                .withExpressionAttributeValues(Map.of(":spaceId", new AttributeValue(spaceId)));
-
-        return dynamoDBMapper.scan(AssetMetaData.class, scanExpression);
+        Expression filter = Expression.builder()
+                .expression("space_id = :spaceId")
+                .expressionValues(Map.of(":spaceId", AttributeValue.fromS(spaceId)))
+                .build();
+        return assetTable().scan(ScanEnhancedRequest.builder().filterExpression(filter).build())
+                .items()
+                .stream()
+                .collect(Collectors.toList());
     }
 }

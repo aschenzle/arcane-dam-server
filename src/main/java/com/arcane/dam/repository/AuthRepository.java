@@ -1,28 +1,41 @@
 package com.arcane.dam.repository;
 
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBMapper;
-import com.amazonaws.services.dynamodbv2.datamodeling.DynamoDBScanExpression;
-import com.amazonaws.services.dynamodbv2.model.AttributeValue;
 import com.arcane.dam.entity.Users;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
+import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.ScanEnhancedRequest;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 
-import java.util.List;
 import java.util.Map;
 
 @Repository
 @RequiredArgsConstructor
 public class AuthRepository {
-    private final DynamoDBMapper dynamoDBMapper;
+    private static final TableSchema<Users> TABLE_SCHEMA = TableSchema.fromBean(Users.class);
 
-    public Users findUserByEmail(String email) {
-        DynamoDBScanExpression scanExpression = new DynamoDBScanExpression()
-                .withFilterExpression("email = :email")
-                .withExpressionAttributeValues(Map.of(":email", new AttributeValue(email)));
+    private final DynamoDbEnhancedClient dynamoDbEnhancedClient;
 
-        List<Users> result = dynamoDBMapper.scan(Users.class, scanExpression);
-
-        return result.isEmpty() ? null : result.get(0);
+    private DynamoDbTable<Users> usersTable() {
+        return dynamoDbEnhancedClient.table("users", TABLE_SCHEMA);
     }
 
+    public Users findUserByEmail(String email) {
+        if (email == null) {
+            return null;
+        }
+        Expression filter = Expression.builder()
+                .expression("email = :email")
+                .expressionValues(Map.of(":email", AttributeValue.fromS(email)))
+                .build();
+
+        return usersTable().scan(ScanEnhancedRequest.builder().filterExpression(filter).build())
+                .items()
+                .stream()
+                .findFirst()
+                .orElse(null);
+    }
 }
